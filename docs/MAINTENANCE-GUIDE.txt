@@ -5,6 +5,52 @@ Dibuat berdasarkan setup asli server (2 Juli 2026).
 
 ---
 
+## ✅ Checklist Malam Ini — Update OS (Backup dulu!)
+
+Urutan cepat, tinggal ikuti dari atas ke bawah. Detail tiap langkah ada di bagian sesuai di bawah.
+
+1. **Backup dulu** (Bagian 1) — jangan skip:
+   ```bash
+   ssh Michael@IP_VPS
+   mongodump --db db-rt-07-unggul --out ~/backups/$(date +%Y%m%d)
+   ls -la ~/backups/$(date +%Y%m%d)/db-rt-07-unggul
+   ```
+   Harus muncul file `.bson`: `users.bson`, `iurans.bson`, `inventories.bson`, `pengeluarans.bson`, `settings.bson`. Kalau `mongodump` diam tanpa output, nama database salah — pastikan pakai `db-rt-07-unggul`.
+
+2. **Download backup ke PC** (Bagian 2) — WAJIB, jangan andalkan backup di VPS saja. Buka **PowerShell baru di laptop** (jangan di dalam SSH — prompt harus `PS D:\...>`):
+
+   ```powershell
+   cd D:\backup
+   scp -r Michael@IP_VPS:~/backups/2026XXXX .
+   ```
+
+   Ganti `2026XXXX` dengan tanggal hari ini format `YYYYMMDD` (sama seperti nama folder hasil `mongodump` di step 1). Lalu verifikasi filenya ada:
+
+   ```powershell
+   dir .\2026XXXX\db-rt-07-unggul
+   ```
+
+   > ⚠️ Jangan tulis path tujuan `D:\backup\...` langsung di perintah scp — tanda `:` bikin scp mengira itu nama server. Selalu `cd` dulu ke folder tujuan, baru pakai `.` sebagai tujuan.
+
+3. **Update sistem** (Bagian 5):
+   ```bash
+   sudo apt update && sudo apt upgrade -y
+   ```
+   - Prompt ungu restart service → biarkan default, `<Ok>`, Enter
+   - Prompt config file → pilih **keep the local version currently installed**
+4. **Cek perlu reboot atau tidak:**
+   ```bash
+   cat /var/run/reboot-required
+   ```
+   - Ada tulisan → `sudo reboot`, tunggu ±1 menit, SSH lagi
+   - Tidak ada file → selesai, tidak perlu reboot
+5. **Setelah reboot, jalankan checklist wajib** (Bagian 4): cek `mongod` status, cek database masih ada, cek `pm2 status`, cek `pm2 logs rt-backend` ada `Database connected!`
+6. **Smoke test manual:** buka aplikasi/hit endpoint publik (misal `GET /user` atau `GET /inventory`), coba login admin.
+
+> ⏰ Hindari mulai persis jam 00:01 atau tanggal 1/10 — itu jadwal cron generate iuran & reminder jatuh tempo. Pilih jam santai malam biasa.
+
+---
+
 ## 📌 Info Penting Server (JANGAN LUPA)
 
 | Item | Nilai |
