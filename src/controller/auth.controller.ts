@@ -1,22 +1,20 @@
 import { Response, Request } from "express";
 import {
   UserDTO,
-  UserLoginDTO,
-  PushTokenDTO,
   UpdateProfileDTO,
 } from "../utils/zodSchema";
 import userModel, { User } from "../models/user.model";
 import response from "../utils/response";
 import { encrypt } from "../utils/encryption";
 import { generateToken } from "../utils/jwt";
-import { SECRET } from "../utils/env";
-import jwt from "jsonwebtoken";
 import { IReqUser } from "../utils/interface";
 import mongoose, { QueryFilter } from "mongoose";
 import fs from "fs";
 import path from "path";
 import iuranModel from "../models/iuran.model";
-import { IURAN_STATUS, ROLES, USER_STATUS } from "../utils/constants";
+import { IURAN_AMOUNT, IURAN_STATUS, ROLES, USER_STATUS } from "../utils/constants";
+import { generatePeriods, getCurrentPeriod } from "../utils/period";
+import { escapeRegex } from "../utils/regex";
 import ExcelJS from "exceljs";
 import {
   createUserImportTemplate,
@@ -128,38 +126,22 @@ export default {
       // Future months are handled by the monthly cron.
       if (result.role !== ROLES.ADMIN && result.status === USER_STATUS.ACTIVE) {
         const now = new Date();
-        const currentYear = now.getFullYear();
-        const currentMonth = now.getMonth() + 1; // 1-12
+        const periods = generatePeriods(
+          startYear ?? now.getFullYear(),
+          startMonth ?? now.getMonth() + 1,
+          now.getFullYear(),
+          now.getMonth() + 1
+        );
 
-        let year = startYear ?? currentYear;
-        let month = startMonth ?? currentMonth;
-        const iuranPromises = [];
-        const firstPeriod = `${year}-${String(month).padStart(2, "0")}`;
-
-        while (year < currentYear || (year === currentYear && month <= currentMonth)) {
-          const period = `${year}-${String(month).padStart(2, "0")}`;
-          iuranPromises.push(
-            iuranModel.create({
-              user: result._id,
-              period: period,
-              amount: "50000",
-              type: "regular",
-              status: IURAN_STATUS.UNPAID,
-              submitted_at: null,
-              confirmed_at: null,
-              confirmed_by: null,
-            })
-          );
-          month++;
-          if (month > 12) {
-            month = 1;
-            year++;
-          }
-        }
-
-        await Promise.all(iuranPromises);
-        console.log(
-          `Created ${iuranPromises.length} months of iuran for user ${result.username} (${firstPeriod} to ${currentYear}-${String(currentMonth).padStart(2, "0")})`
+        // 1 query insertMany (bukan 1 create per bulan)
+        await iuranModel.insertMany(
+          periods.map((period) => ({
+            user: result._id,
+            period,
+            amount: String(IURAN_AMOUNT),
+            type: "regular",
+            status: IURAN_STATUS.UNPAID,
+          }))
         );
       }
 
@@ -175,7 +157,11 @@ export default {
     const { identifier, password } = req.body;
 
     try {
-      await UserLoginDTO.safeParse({ identifier, password });
+      // identifier/password wajib string. Objek seperti {"$ne": null} akan lolos ke
+      // query Mongo dan jadi NoSQL injection.
+      if (typeof identifier !== "string" || typeof password !== "string") {
+        return response.unauthorized(res, "user not found");
+      }
 
       // Find by username or email (email may not exist for warga)
       const userByIdentifier = await userModel.findOne({
@@ -234,25 +220,17 @@ export default {
     try {
       const { limit = 10, page = 1, search, status, includeDeleted, full } = req.query;
 
-      // ?full=true requires a valid auth token with privileged role
+      // ?full=true butuh token valid dengan role privileged.
+      // req.user diisi oleh optionalAuthMiddleware (tanpa token -> undefined).
       const isFullRequest = full === "true";
       if (isFullRequest) {
-        // Manually verify token if present
-        const authHeader = req.headers.authorization;
-        const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) {
+        if (!req.user) {
           response.unauthorized(res, "Authentication required for full data");
           return;
         }
-        try {
-          const decoded: any = jwt.verify(token, SECRET);
-          const privilegedRoles = [ROLES.ADMIN, ROLES.BENDAHARA, ROLES.SEKRETARIS, ROLES.RT, ROLES.RW];
-          if (!privilegedRoles.includes(decoded.role)) {
-            response.unauthorized(res, "Insufficient permissions for full data");
-            return;
-          }
-        } catch {
-          response.unauthorized(res, "Invalid or expired token");
+        const privilegedRoles: string[] = [ROLES.ADMIN, ROLES.BENDAHARA, ROLES.SEKRETARIS, ROLES.RT, ROLES.RW];
+        if (!privilegedRoles.includes(req.user.role as string)) {
+          response.unauthorized(res, "Insufficient permissions for full data");
           return;
         }
       }
@@ -270,7 +248,7 @@ export default {
       }
 
       if (search && typeof search === "string") {
-        const searchRegex = new RegExp(search, "i");
+        const searchRegex = new RegExp(escapeRegex(search), "i");
         query.$or = [
           { username: searchRegex },
           { email: searchRegex },
@@ -278,17 +256,21 @@ export default {
         ];
       }
 
-      const allResults = await userModel
-        .find(query)
-        .select("-password")
-        .sort({ isDeleted: 1, status: 1, username: 1 }) // Sort: active first, then by name
-        .lean()
-        .exec();
+      // Pagination dilakukan di database (skip/limit), bukan slice di memori
+      const pageNum = Math.max(1, +page || 1);
+      const limitNum = Math.max(1, +limit || 10);
 
-      const paginatedResult = allResults.slice(
-        (+page - 1) * +limit,
-        +page * +limit
-      );
+      const [paginatedResult, count] = await Promise.all([
+        userModel
+          .find(query)
+          .select("-password")
+          .sort({ isDeleted: 1, status: 1, username: 1 }) // active dulu, lalu by nama
+          .skip((pageNum - 1) * limitNum)
+          .limit(limitNum)
+          .lean()
+          .exec(),
+        userModel.countDocuments(query),
+      ]);
 
       // Get unpaid regular iuran periods for each user in paginated results
       const userIds = paginatedResult.map((user: any) => user._id);
@@ -350,56 +332,18 @@ export default {
         return baseFields;
       });
 
-      const count = allResults.length;
-
       return response.pagination(
         res,
         resultWithUnpaid,
         {
           total: count,
-          totalPages: Math.ceil(count / +limit),
-          current: +page,
+          totalPages: Math.ceil(count / limitNum),
+          current: pageNum,
         },
         "success find all user"
       );
     } catch (error) {
       response.error(res, error, "failed to find all user");
-      return;
-    }
-  },
-  async updatePushToken(req: IReqUser, res: Response): Promise<void> {
-    try {
-      const userId = req.user?.id;
-      if (!userId) {
-        response.unauthorized(res, "unauthorized");
-        return;
-      }
-
-      const { pushToken } = req.body;
-
-      const parsed = PushTokenDTO.safeParse({ pushToken });
-
-      if (!parsed.success) {
-        response.error(res, parsed.error, "validation error");
-        return;
-      }
-
-      const result = await userModel
-        .findByIdAndUpdate(
-          userId,
-          { expoPushToken: parsed.data.pushToken },
-          { new: true }
-        )
-        .select("-password");
-
-      if (!result) {
-        response.notFound(res, "user not found");
-        return;
-      }
-
-      return response.success(res, result, "push token updated successfully");
-    } catch (error) {
-      response.error(res, error, "failed to update push token");
       return;
     }
   },
@@ -651,19 +595,15 @@ export default {
       // If user becomes active from inactive/away/moved, create iuran for current month only
       // (future months are handled by the monthly cron)
       if (status === "active" && oldStatus !== "active") {
-        const now = new Date();
-        const period = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-        const exists = await iuranModel.findOne({ user: id, period, type: "regular" });
+        const period = getCurrentPeriod();
+        const exists = await iuranModel.exists({ user: id, period, type: "regular" });
         if (!exists) {
           await iuranModel.create({
             user: id,
             period,
-            amount: "50000",
+            amount: String(IURAN_AMOUNT),
             type: "regular",
             status: IURAN_STATUS.UNPAID,
-            submitted_at: null,
-            confirmed_at: null,
-            confirmed_by: null,
           });
         }
         console.log(`User ${user.username} status changed to active, iuran ensured for current month`);
@@ -712,11 +652,10 @@ export default {
         .select("-password");
 
       // Create iuran for current month only (future months are handled by the monthly cron)
-      const now = new Date();
-      const period = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      const period = getCurrentPeriod();
       let iuranCreated = 0;
 
-      const exists = await iuranModel.findOne({
+      const exists = await iuranModel.exists({
         user: id,
         period: period,
         type: "regular",
@@ -726,7 +665,7 @@ export default {
         await iuranModel.create({
           user: id,
           period: period,
-          amount: "50000",
+          amount: String(IURAN_AMOUNT),
           type: "regular",
           status: IURAN_STATUS.UNPAID,
         });
@@ -780,8 +719,18 @@ export default {
         return;
       }
 
+      // media.middleware memakai diskStorage -> file ada di req.file.path (bukan .buffer).
+      // File temp dihapus setelah dibaca supaya uploads/ tidak menumpuk.
+      const filePath = req.file.path;
+      let fileBuffer: Buffer;
+      try {
+        fileBuffer = req.file.buffer ?? fs.readFileSync(filePath);
+      } finally {
+        if (filePath) fs.unlink(filePath, () => {});
+      }
+
       const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(req.file.buffer as any);
+      await workbook.xlsx.load(fileBuffer as any);
 
       const worksheet = workbook.getWorksheet("Data Pengguna");
 
@@ -824,6 +773,26 @@ export default {
         });
       });
 
+      // Cek duplikat sekaligus: 1 query untuk semua email & username di file
+      // (sebelumnya 2 query per baris).
+      const emailsInFile = rowsToProcess.map((r) => r.email).filter(Boolean);
+      const usernamesInFile = rowsToProcess.map((r) => r.username).filter(Boolean);
+      const existingUsers = await userModel
+        .find({
+          $or: [
+            { email: { $in: emailsInFile } },
+            { username: { $in: usernamesInFile } },
+          ],
+        })
+        .select("email username")
+        .lean();
+      const takenEmails = new Set(existingUsers.map((u) => u.email).filter(Boolean));
+      const takenUsernames = new Set(existingUsers.map((u) => u.username));
+
+      const validRoles: string[] = Object.values(ROLES);
+      const period = getCurrentPeriod();
+      const iuranDocs: any[] = [];
+
       // Process each row
       for (const rowData of rowsToProcess) {
         const { rowNumber, email, username, role, address, phone_number } =
@@ -843,21 +812,8 @@ export default {
 
         if (!role) {
           rowErrors.push("Peran wajib diisi");
-        } else {
-          const validRoles = [
-            ROLES.ADMIN,
-            ROLES.RT,
-            ROLES.RW,
-            ROLES.BENDAHARA,
-            ROLES.SEKRETARIS,
-            ROLES.SATPAM,
-            ROLES.WARGA,
-          ];
-          if (!validRoles.includes(role as any)) {
-            rowErrors.push(
-              `Peran tidak valid. Pilihan: ${validRoles.join(", ")}`
-            );
-          }
+        } else if (!validRoles.includes(role)) {
+          rowErrors.push(`Peran tidak valid. Pilihan: ${validRoles.join(", ")}`);
         }
 
         if (phone_number && (phone_number.length < 10 || phone_number.length > 15)) {
@@ -873,14 +829,14 @@ export default {
           continue;
         }
 
-        // Check for existing user
-        const existingEmail = email ? await userModel.findOne({ email }) : null;
-        const existingUsername = await userModel.findOne({ username });
+        // Duplikat di database ATAU duplikat antar baris dalam file yang sama
+        const emailTaken = !!email && takenEmails.has(email);
+        const usernameTaken = takenUsernames.has(username);
 
-        if (existingEmail || existingUsername) {
+        if (emailTaken || usernameTaken) {
           const skipReason = [];
-          if (existingEmail) skipReason.push("email sudah terdaftar");
-          if (existingUsername) skipReason.push("username sudah terdaftar");
+          if (emailTaken) skipReason.push("email sudah terdaftar");
+          if (usernameTaken) skipReason.push("username sudah terdaftar");
 
           results.skipped.push(
             `Baris ${rowNumber} (${email}): ${skipReason.join(", ")}`
@@ -888,7 +844,8 @@ export default {
           continue;
         }
 
-        // Create user
+        // Create user (tetap pakai create() agar hook hash password jalan;
+        // insertMany tidak menjalankan pre-save hook)
         try {
           const userData: any = {
             username,
@@ -899,21 +856,19 @@ export default {
           };
           if (email) userData.email = email;
 
-          const newUser = await userModel.create(userData) as any;
+          const newUser = (await userModel.create(userData)) as any;
 
-          // Create iuran for current month only (future months are handled by the monthly cron)
+          takenUsernames.add(username);
+          if (email) takenEmails.add(email);
+
+          // Iuran bulan berjalan saja (bulan depan ditangani cron) -> dikumpulkan, insert sekali di akhir
           if (newUser.role !== ROLES.ADMIN) {
-            const now = new Date();
-            const period = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-            await iuranModel.create({
+            iuranDocs.push({
               user: newUser._id,
-              period: period,
-              amount: "50000",
+              period,
+              amount: String(IURAN_AMOUNT),
               type: "regular",
               status: IURAN_STATUS.UNPAID,
-              submitted_at: null,
-              confirmed_at: null,
-              confirmed_by: null,
             });
           }
 
@@ -925,6 +880,10 @@ export default {
             errors: [error.message || "Gagal membuat user"],
           });
         }
+      }
+
+      if (iuranDocs.length > 0) {
+        await iuranModel.insertMany(iuranDocs);
       }
 
       return response.success(
@@ -947,7 +906,10 @@ export default {
 
       // If IDs are provided, filter by those IDs
       if (ids) {
-        const userIds = Array.isArray(ids) ? ids : [ids];
+        // Buang id yang bukan ObjectId valid (sebelumnya bikin CastError -> 500)
+        const userIds = (Array.isArray(ids) ? ids : [ids]).filter(
+          (id): id is string => typeof id === "string" && mongoose.isValidObjectId(id)
+        );
         query._id = { $in: userIds };
       }
 

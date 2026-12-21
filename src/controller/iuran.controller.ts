@@ -1,7 +1,9 @@
 import { Response } from "express";
 import mongoose, { QueryFilter, Types } from "mongoose";
 import iuranModel, { Iuran } from "../models/iuran.model";
-import { IURAN_STATUS, ROLES } from "../utils/constants";
+import { IURAN_AMOUNT, IURAN_STATUS, ROLES } from "../utils/constants";
+import { generatePeriods, getCurrentPeriod } from "../utils/period";
+import { escapeRegex } from "../utils/regex";
 import { IReqUser } from "../utils/interface";
 import response from "../utils/response";
 import userModel from "../models/user.model";
@@ -30,7 +32,7 @@ export default {
 
       // Filter by user (for Bendahara to see specific user's iuran)
       if (userId) {
-        if (!mongoose.isValidObjectId(userId)) {
+        if (typeof userId !== "string" || !mongoose.isValidObjectId(userId)) {
           response.error(res, "invalid user id", "validation error");
           return;
         }
@@ -38,13 +40,13 @@ export default {
       }
 
       // Filter by period (exact match)
-      if (period) {
-        query.period = period as string;
+      if (period && typeof period === "string") {
+        query.period = period;
       }
 
       // Filter by status (single or multiple comma-separated values)
-      if (status) {
-        const statusArray = (status as string).split(",").map((s) => s.trim());
+      if (status && typeof status === "string") {
+        const statusArray = status.split(",").map((s) => s.trim());
         if (statusArray.length === 1) {
           query.status = statusArray[0];
         } else {
@@ -53,8 +55,8 @@ export default {
       }
 
       // Search by period (if no exact period filter)
-      if (search && !period) {
-        query.period = { $regex: search as string, $options: "i" };
+      if (search && typeof search === "string" && !period) {
+        query.period = { $regex: escapeRegex(search), $options: "i" };
       }
 
       const result = await iuranModel
@@ -63,7 +65,7 @@ export default {
         .populate("confirmed_by", "username")
         .limit(+limit)
         .skip((+page - 1) * +limit)
-        .sort({ created_at: -1 })
+        .sort({ createdAt: -1 })
         .lean()
         .exec();
 
@@ -123,7 +125,7 @@ export default {
 
       // Validate amount
       const totalAmount = Number(amount);
-      const REQUIRED_AMOUNT_PER_PERIOD = 50000;
+      const REQUIRED_AMOUNT_PER_PERIOD = IURAN_AMOUNT;
       const expectedTotalAmount = REQUIRED_AMOUNT_PER_PERIOD * periods.length;
 
       if (isNaN(totalAmount) || totalAmount <= 0) {
@@ -149,6 +151,11 @@ export default {
         return;
       }
 
+      if (new Set(periods).size !== periods.length) {
+        response.error(res, "periods contains duplicate values", "validation error");
+        return;
+      }
+
       // Validate period range: max currentYear + 2
       const now = new Date();
       const maxYear = now.getFullYear() + 2;
@@ -166,62 +173,69 @@ export default {
 
       const amountPerPeriod = REQUIRED_AMOUNT_PER_PERIOD;
       const paymentDate = payment_date ? new Date(payment_date) : now;
-      const updatedIuran = [];
-      const createdIuran = [];
-      const errors = [];
+      const errors: string[] = [];
 
-      // Upsert each period: update if exists, create if not
+      const payFields = {
+        status: IURAN_STATUS.PAID,
+        amount: String(amountPerPeriod),
+        payment_date: paymentDate,
+        payment_method: payment_method || null,
+        note: note || null,
+        confirmed_at: now,
+        confirmed_by: bendaharaId,
+        recorded_by: bendaharaId,
+        is_imported: false,
+      };
+
+      // 1 query ambil semua iuran regular user ini pada periode yang diminta
+      // (sebelumnya findOne per periode).
+      const existing = await iuranModel.find({
+        user: userId,
+        period: { $in: periods },
+        type: "regular",
+      });
+      const existingByPeriod = new Map<string, (typeof existing)[number]>();
+      for (const iuran of existing) {
+        if (!existingByPeriod.has(iuran.period)) {
+          existingByPeriod.set(iuran.period, iuran);
+        }
+      }
+
+      const idsToUpdate: Types.ObjectId[] = [];
+      const docsToCreate: any[] = [];
+
       for (const period of periods) {
-        try {
-          const iuran = await iuranModel.findOne({
-            user: new Types.ObjectId(userId),
+        const iuran = existingByPeriod.get(period);
+        if (iuran) {
+          if (iuran.status === IURAN_STATUS.PAID) {
+            errors.push(`Period ${period}: Already paid`);
+          } else {
+            idsToUpdate.push(iuran._id as Types.ObjectId);
+          }
+        } else {
+          // Periode belum ada (mis. bayar di muka) -> buat langsung berstatus PAID
+          docsToCreate.push({
+            user: userId,
             period,
             type: "regular",
+            ...payFields,
           });
-
-          if (iuran) {
-            if (iuran.status === IURAN_STATUS.PAID) {
-              errors.push(`Period ${period}: Already paid`);
-              continue;
-            }
-            // Update existing iuran to paid
-            const result = await iuranModel.findByIdAndUpdate(
-              iuran._id,
-              {
-                status: IURAN_STATUS.PAID,
-                amount: String(amountPerPeriod),
-                payment_date: paymentDate,
-                payment_method: payment_method || null,
-                note: note || null,
-                confirmed_at: now,
-                confirmed_by: bendaharaId,
-                recorded_by: bendaharaId,
-                is_imported: false,
-              },
-              { new: true }
-            );
-            updatedIuran.push(result);
-          } else {
-            // Create new iuran for future period and mark PAID immediately
-            const result = await iuranModel.create({
-              user: new Types.ObjectId(userId),
-              period,
-              amount: String(amountPerPeriod),
-              type: "regular",
-              status: IURAN_STATUS.PAID,
-              payment_date: paymentDate,
-              payment_method: payment_method || null,
-              note: note || null,
-              confirmed_at: now,
-              confirmed_by: new Types.ObjectId(bendaharaId),
-              recorded_by: new Types.ObjectId(bendaharaId),
-              is_imported: false,
-            });
-            createdIuran.push(result);
-          }
-        } catch (error: any) {
-          errors.push(`Period ${period}: ${error.message}`);
         }
+      }
+
+      let updatedIuran: any[] = [];
+      let createdIuran: any[] = [];
+
+      try {
+        if (idsToUpdate.length > 0) {
+          await iuranModel.updateMany({ _id: { $in: idsToUpdate } }, payFields);
+          updatedIuran = await iuranModel.find({ _id: { $in: idsToUpdate } });
+        }
+        if (docsToCreate.length > 0) {
+          createdIuran = await iuranModel.insertMany(docsToCreate);
+        }
+      } catch (error: any) {
+        errors.push(`Failed to save payment: ${error.message}`);
       }
 
       return response.success(
@@ -494,7 +508,10 @@ export default {
       }
 
       // Get all users except ADMIN
-      const users = await userModel.find({ role: { $ne: ROLES.ADMIN } });
+      const users = await userModel
+        .find({ role: { $ne: ROLES.ADMIN } })
+        .select("_id username")
+        .lean();
 
       if (users.length === 0) {
         response.error(
@@ -505,55 +522,53 @@ export default {
         return;
       }
 
+      const yearPeriods = generatePeriods(targetYear, 1, targetYear, 12);
+
+      // 1 query: semua iuran regular tahun ini (sebelumnya users x 12 findOne)
+      const existing = await iuranModel
+        .find({ type: "regular", period: { $in: yearPeriods } })
+        .select("user period")
+        .lean();
+      const existingKeys = new Set(
+        existing.map((i) => `${i.user.toString()}|${i.period}`)
+      );
+
       let totalCreated = 0;
       let totalSkipped = 0;
       const userResults = [];
+      const docsToCreate: any[] = [];
 
-      // Create iuran for each user
       for (const user of users) {
-        const iuranPromises = [];
-        const createdPeriods = [];
-        const skippedPeriods = [];
+        let created = 0;
+        let skipped = 0;
 
-        for (let month = 1; month <= 12; month++) {
-          const period = `${targetYear}-${String(month).padStart(2, "0")}`;
-
-          const existingIuran = await iuranModel.findOne({
-            user: user._id,
-            period: period,
-            type: "regular",
-          });
-
-          if (existingIuran) {
-            skippedPeriods.push(period);
-            totalSkipped++;
+        for (const period of yearPeriods) {
+          if (existingKeys.has(`${user._id.toString()}|${period}`)) {
+            skipped++;
             continue;
           }
-
-          iuranPromises.push(
-            iuranModel.create({
-              user: user._id,
-              period: period,
-              amount: "50000",
-              type: "regular",
-              status: IURAN_STATUS.UNPAID,
-              submitted_at: null,
-              confirmed_at: null,
-              confirmed_by: null,
-            })
-          );
-          createdPeriods.push(period);
-          totalCreated++;
+          docsToCreate.push({
+            user: user._id,
+            period,
+            amount: String(IURAN_AMOUNT),
+            type: "regular",
+            status: IURAN_STATUS.UNPAID,
+          });
+          created++;
         }
 
-        await Promise.all(iuranPromises);
-
+        totalCreated += created;
+        totalSkipped += skipped;
         userResults.push({
           userId: user._id,
           username: user.username,
-          created: createdPeriods.length,
-          skipped: skippedPeriods.length,
+          created,
+          skipped,
         });
+      }
+
+      if (docsToCreate.length > 0) {
+        await iuranModel.insertMany(docsToCreate);
       }
 
       return response.success(
@@ -575,8 +590,7 @@ export default {
   },
   async cleanupFutureIuran(req: IReqUser, res: Response): Promise<void> {
     try {
-      const now = new Date();
-      const currentPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      const currentPeriod = getCurrentPeriod();
 
       // Delete only UNPAID regular iuran with period AFTER current month.
       // Paid iuran (including advance payments) are preserved.
@@ -636,13 +650,6 @@ export default {
         return;
       }
 
-      console.log("Import file received:", {
-        originalname: file.originalname,
-        mimetype: file.mimetype,
-        size: file.buffer?.length || "disk storage",
-        path: (file as any).path,
-      });
-
       // Get file buffer - either from memory or read from disk
       let fileBuffer: Buffer;
       if (file.buffer) {
@@ -661,12 +668,7 @@ export default {
       let importData;
       try {
         importData = await parseIuranImportFile(fileBuffer);
-        console.log("=== PARSED DATA SUMMARY ===");
-        console.log("Total rows parsed:", importData.length);
-        importData.slice(0, 5).forEach((row, i) => {
-          console.log(`Row ${i + 1}: nama="${row.nama}", alamat="${row.alamat}", start="${row.start}", payments=${row.payments.length}`);
-        });
-        console.log("All names:", importData.map(r => r.nama).join(", "));
+        console.log(`Import iuran: ${importData.length} rows parsed`);
       } catch (parseError: any) {
         console.error("Parse error:", parseError);
         response.error(
@@ -760,34 +762,14 @@ export default {
         return null;
       };
 
-      // Helper function to generate periods from start to end
-      const generatePeriods = (
-        startYear: number,
-        startMonth: number,
-        endYear: number,
-        endMonth: number
-      ): string[] => {
-        const periods: string[] = [];
-        let year = startYear;
-        let month = startMonth;
-        while (year < endYear || (year === endYear && month <= endMonth)) {
-          periods.push(`${year}-${String(month).padStart(2, "0")}`);
-          month++;
-          if (month > 12) {
-            month = 1;
-            year++;
-          }
-        }
-        return periods;
-      };
-
       // End period: current month (future months are handled by the monthly cron)
       const now = new Date();
       const currentYear = now.getFullYear();
       const endMonth = now.getMonth() + 1;
+      const importedAt = new Date();
 
-      // Get all existing users for matching
-      const allUsers = await userModel.find({}).lean();
+      // Get all existing users for matching (hanya field yang dibutuhkan)
+      const allUsers = await userModel.find({}).select("username address").lean();
 
       // Create lookup maps - by name only and by name+address
       const userMapByName: { [key: string]: any } = {};
@@ -806,7 +788,7 @@ export default {
       });
 
       // Default amount for iuran
-      const DEFAULT_AMOUNT = "50000";
+      const DEFAULT_AMOUNT = String(IURAN_AMOUNT);
 
       for (const row of importData) {
         try {
@@ -830,8 +812,6 @@ export default {
               // Otherwise, user with same name but different address = different person
             }
           }
-
-          console.log(`Looking for: "${row.nama}" at "${row.alamat}" -> found: ${!!user}`);
 
           if (!user) {
             // Create new user (warga: email boleh null, tidak perlu auto-generate)
@@ -864,7 +844,6 @@ export default {
           results.processedUsers.push(row.nama);
 
           // Parse start date
-          console.log(`Row ${row.no} (${row.nama}): start value =`, row.start, `type =`, typeof row.start);
           const startDate = parseStartDate(row.start);
           if (!startDate) {
             results.errors.push(
@@ -872,8 +851,6 @@ export default {
             );
             continue;
           }
-          console.log(`Row ${row.no} (${row.nama}): parsed to`, startDate);
-
           // Generate all periods from start date to December of current year
           const allPeriods = generatePeriods(
             startDate.year,
@@ -890,45 +867,41 @@ export default {
 
           // Delete ALL existing iuran for this user in the period range (clean slate for this user)
           // This ensures no duplicates and import data takes precedence
-          const deleteResult = await iuranModel.deleteMany({
+          await iuranModel.deleteMany({
             user: user._id,
             period: { $in: allPeriods },
           });
-          console.log(`Deleted ${deleteResult.deletedCount} existing iuran for ${row.nama} (user._id: ${user._id})`);
 
-          // Create iuran for each period
-          for (const period of allPeriods) {
-            const isPaid = paidPeriodsMap.hasOwnProperty(period);
+          // Bangun semua dokumen iuran user ini lalu insert sekali (insertMany),
+          // bukan create() per bulan. is_imported: true -> tidak dihitung ke saldo.
+          const docs = allPeriods.map((period) => {
+            const isPaid = Object.prototype.hasOwnProperty.call(paidPeriodsMap, period);
+            return isPaid
+              ? {
+                  user: user._id,
+                  period,
+                  amount: DEFAULT_AMOUNT,
+                  status: IURAN_STATUS.PAID,
+                  type: "regular",
+                  confirmed_at: importedAt,
+                  confirmed_by: adminId,
+                  recorded_by: adminId,
+                  payment_date: importedAt,
+                  note: "Imported from Excel",
+                  is_imported: true,
+                }
+              : {
+                  user: user._id,
+                  period,
+                  amount: DEFAULT_AMOUNT,
+                  status: IURAN_STATUS.UNPAID,
+                  type: "regular",
+                  is_imported: true,
+                };
+          });
 
-            // Create new iuran
-            if (isPaid) {
-              // Create as PAID (is_imported: true so it won't be counted in balance)
-              await iuranModel.create({
-                user: user._id,
-                period: period,
-                amount: DEFAULT_AMOUNT,
-                status: IURAN_STATUS.PAID,
-                type: "regular",
-                confirmed_at: new Date(),
-                confirmed_by: adminId,
-                recorded_by: adminId,
-                payment_date: new Date(),
-                note: "Imported from Excel",
-                is_imported: true,
-              });
-            } else {
-              // Create as UNPAID (is_imported: true for tracking purposes)
-              await iuranModel.create({
-                user: user._id,
-                period: period,
-                amount: DEFAULT_AMOUNT,
-                status: IURAN_STATUS.UNPAID,
-                type: "regular",
-                is_imported: true,
-              });
-            }
-            results.iuranCreated++;
-          }
+          await iuranModel.insertMany(docs);
+          results.iuranCreated += docs.length;
         } catch (rowError: any) {
           results.errors.push(`Row ${row.no} (${row.nama}): ${rowError.message}`);
         }
@@ -948,15 +921,19 @@ export default {
   async exportIuran(req: IReqUser, res: Response): Promise<void> {
     try {
       // Get all non-admin users
-      const users = await userModel
-        .find({ role: { $ne: ROLES.ADMIN } })
-        .sort({ username: 1 })
-        .lean();
-
-      // Only export iuran that have actually been paid
-      const iuranRecords = await iuranModel
-        .find({ status: IURAN_STATUS.PAID })
-        .lean();
+      // Ambil hanya field yang dipakai di Excel; 2 query berjalan paralel
+      const [users, iuranRecords] = await Promise.all([
+        userModel
+          .find({ role: { $ne: ROLES.ADMIN } })
+          .select("username address")
+          .sort({ username: 1 })
+          .lean(),
+        // Only export iuran that have actually been paid
+        iuranModel
+          .find({ status: IURAN_STATUS.PAID })
+          .select("user period amount")
+          .lean(),
+      ]);
 
       // Create a map of user iuran: userId -> period -> iuran
       const iuranMap: { [userId: string]: { [period: string]: any } } = {};

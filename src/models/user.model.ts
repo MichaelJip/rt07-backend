@@ -83,6 +83,9 @@ const userSchema = new Schema(
 );
 
 userSchema.pre("save", function () {
+  // Hash hanya saat password baru/berubah. Tanpa guard ini, setiap .save() akan
+  // meng-hash ulang hash yang sudah ada dan membuat user tidak bisa login.
+  if (!this.isModified("password")) return;
   this.password = encrypt(this.password);
 });
 
@@ -91,6 +94,9 @@ userSchema.methods.toJSON = function () {
   delete user.password;
   return user;
 };
+
+// Index untuk filter/sort umum di GET /user (exclude deleted, urut status lalu nama)
+userSchema.index({ isDeleted: 1, status: 1, username: 1 });
 
 const userModel = mongoose.model(USER_MODEL_NAME, userSchema);
 

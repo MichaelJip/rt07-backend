@@ -9,64 +9,52 @@ import danaMasukModel from "../models/danaMasuk.model";
 import { IURAN_STATUS } from "../utils/constants";
 import { IReqUser } from "../utils/interface";
 import response from "../utils/response";
+import { escapeRegex } from "../utils/regex";
 import { generateSlug, generateUniqueSlug } from "../utils/slugGenerator";
 import { getSettingValue, SETTINGS_KEYS } from "./settings.controller";
 
 export async function getCurrentBalance(): Promise<number> {
-  // Get initial balance from settings (saldo awal periode)
-  const initialBalance = await getSettingValue(SETTINGS_KEYS.INITIAL_BALANCE, 0);
-
-  // Total income from paid iuran (exclude imported data - already counted in old balance)
-  const totalIncomeResult = await iuranModel.aggregate([
-    {
-      $match: {
-        status: IURAN_STATUS.PAID,
-        is_imported: { $ne: true },
-      },
-    },
-    {
-      $group: {
-        _id: null,
-        total: { $sum: { $toDouble: "$amount" } },
-      },
-    },
+  // 5 sumber angka dijalankan paralel (sebelumnya berurutan) dan semua dijumlah
+  // langsung di MongoDB lewat aggregate (sebelumnya event completed dimuat ke memori).
+  const [
+    initialBalance,
+    iuranResult,
+    eventResult,
+    danaMasukResult,
+    pengeluaranResult,
+  ] = await Promise.all([
+    // Saldo awal periode
+    getSettingValue(SETTINGS_KEYS.INITIAL_BALANCE, 0),
+    // Iuran lunas (kecuali data import: sudah termasuk saldo awal)
+    iuranModel.aggregate([
+      { $match: { status: IURAN_STATUS.PAID, is_imported: { $ne: true } } },
+      { $group: { _id: null, total: { $sum: { $toDouble: "$amount" } } } },
+    ]),
+    // Donasi dari event yang sudah completed
+    eventModel.aggregate([
+      { $match: { status: "completed" } },
+      { $group: { _id: null, total: { $sum: { $toDouble: "$total_donations" } } } },
+    ]),
+    // Dana masuk manual
+    danaMasukModel.aggregate([
+      { $group: { _id: null, total: { $sum: "$nominal" } } },
+    ]),
+    // Total pengeluaran
+    pengeluaranModel.aggregate([
+      { $group: { _id: null, total: { $sum: "$total" } } },
+    ]),
   ]);
 
-  const totalIuranIncome =
-    totalIncomeResult.length > 0 ? totalIncomeResult[0].total : 0;
+  const sum = (r: { total: number }[]) => (r.length > 0 ? r[0].total : 0);
 
-  // Total donations from completed events
-  const completedEvents = await eventModel.find({ status: "completed" }).lean();
-
-  const totalEventDonations = completedEvents.reduce(
-    (sum, event) => sum + Number(event.total_donations),
-    0
+  // Saldo = saldo awal + iuran + donasi event + dana masuk - pengeluaran
+  return (
+    Number(initialBalance) +
+    sum(iuranResult) +
+    sum(eventResult) +
+    sum(danaMasukResult) -
+    sum(pengeluaranResult)
   );
-
-  // Total dana masuk (manual fund injections)
-  const danaMasukResult = await danaMasukModel.aggregate([
-    { $group: { _id: null, total: { $sum: "$nominal" } } },
-  ]);
-  const totalDanaMasuk = danaMasukResult.length > 0 ? danaMasukResult[0].total : 0;
-
-  // Total income = iuran + event donations + dana masuk
-  const totalIncome = totalIuranIncome + totalEventDonations + totalDanaMasuk;
-
-  // Total expenses
-  const totalExpenseResult = await pengeluaranModel.aggregate([
-    {
-      $group: {
-        _id: null,
-        total: { $sum: "$total" },
-      },
-    },
-  ]);
-
-  const totalExpense =
-    totalExpenseResult.length > 0 ? totalExpenseResult[0].total : 0;
-
-  // Balance = initial_balance + income - expense
-  return initialBalance + totalIncome - totalExpense;
 }
 
 function deleteImageFile(imageUrl: string): void {
@@ -312,8 +300,8 @@ export default {
 
       let query: any = {};
 
-      if (search) {
-        query.title = { $regex: search as string, $options: "i" };
+      if (search && typeof search === "string") {
+        query.title = { $regex: escapeRegex(search), $options: "i" };
       }
 
       const result = await pengeluaranModel
@@ -321,7 +309,7 @@ export default {
         .populate("created_by", "username")
         .limit(+limit)
         .skip((+page - 1) * +limit)
-        .sort({ created_at: -1 })
+        .sort({ createdAt: -1 })
         .lean()
         .exec();
 

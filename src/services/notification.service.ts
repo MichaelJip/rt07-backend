@@ -33,30 +33,6 @@ class NotificationService {
     }
   }
 
-  async sendToUsers(
-    userIds: (string | Types.ObjectId)[],
-    notification: NotificationPayload
-  ): Promise<void> {
-    try {
-      const users = await userModel
-        .find({ _id: { $in: userIds } })
-        .select("expoPushToken");
-
-      const tokens = users
-        .filter((user) => user.expoPushToken)
-        .map((user) => user.expoPushToken as string);
-
-      if (tokens.length === 0) {
-        console.log("No users with valid push tokens found");
-        return;
-      }
-
-      await this.sendToTokens(tokens, notification);
-    } catch (error) {
-      console.error("Failed to send notifications to users:", error);
-    }
-  }
-
   async sendToToken(
     token: string,
     notification: NotificationPayload

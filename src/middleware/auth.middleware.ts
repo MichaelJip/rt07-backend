@@ -3,8 +3,9 @@ import response from "../utils/response";
 import { getUserData } from "../utils/jwt";
 import { IReqUser } from "../utils/interface";
 import jwt from "jsonwebtoken";
+import { resolveActiveUser } from "../utils/authUser";
 
-export default (req: Request, res: Response, next: NextFunction): void => {
+export default async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   const auth = req.headers.authorization;
 
   if (!auth) {
@@ -18,7 +19,11 @@ export default (req: Request, res: Response, next: NextFunction): void => {
   }
 
   try {
-    const user = getUserData(accessToken);
+    const tokenUser = getUserData(accessToken);
+    const user = await resolveActiveUser(tokenUser);
+    if (!user) {
+      return response.unauthorized(res, "Account is no longer active");
+    }
     (req as IReqUser).user = user;
     next();
   } catch (error) {

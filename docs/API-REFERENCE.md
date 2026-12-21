@@ -20,27 +20,23 @@ Response envelope standar: `{ meta: { status, message }, data }` (list endpoint 
 ## Auth
 
 ### POST /auth/register
-Daftar user baru. `multipart/form-data` (file field: `image_url`, optional).
+Admin membuat user baru. `multipart/form-data` (file field: `image_url`, optional).
 - Body: `email` (opsional, wajib jika role=admin), `username` (wajib, min 5), `password` (opsional, wajib jika role=admin, default `"password123"`), `role` (wajib, enum ROLES), `address` (opsional), `phone_number` (opsional, digit saja 10-15), `position` (opsional), `created_at` (opsional, `YYYY-MM` atau `YYYY-MM-DD`, tidak boleh masa depan)
 - Auto-generate iuran unpaid (50000/bulan) dari `created_at` s/d bulan berjalan (hanya jika role bukan admin & status active).
 - Response: dokumen user lengkap.
-- Auth: tidak perlu.
+- Auth: wajib, role `admin` (sebelumnya publik — ditutup karena role bisa diisi dari body).
 
 ### POST /auth/login
 - Body (JSON): `identifier` (username atau email), `password`
 - Menolak login jika status `moved` atau user sudah dihapus (soft-delete).
 - Response: `data` = JWT token (string).
+- Rate limit: 10 percobaan gagal / 15 menit / IP → 429.
 - Auth: tidak perlu.
 
 ### GET /auth/me
 - Tidak ada body/query/params (pakai token).
 - Response: profil user saat ini (tanpa password).
 - Auth: wajib (semua role).
-
-### POST /auth/push-token
-- Body (JSON): `pushToken` (wajib)
-- Response: user (tanpa password).
-- Auth: wajib.
 
 ### PATCH /auth/profile
 `multipart/form-data` (file field: `image_url`, optional).
@@ -371,6 +367,5 @@ Daftar user baru. `multipart/form-data` (file field: `image_url`, optional).
 
 - `UserDTO` (dipakai `register`): email opsional (boleh string kosong), username min 5, password min 8 opsional, role enum (7 role), address/position opsional, phone_number opsional (digit saja 10-15), image_url opsional.
 - `UpdateProfileDTO`: sama seperti UserDTO minus email/role/password, semua opsional.
-- `PushTokenDTO`: `pushToken` wajib string.
 - `InventoryDTO` / `InventoryUpdateDTO`: `name` string, `quantity` **string** (bukan number), `image_url` opsional.
 - Endpoint iuran, event, dan danaMasuk **tidak** pakai Zod DTO — validasi manual inline di controller.

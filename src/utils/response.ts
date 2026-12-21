@@ -1,5 +1,5 @@
 import { Response } from "express";
-import mongoose from "mongoose";
+import multer from "multer";
 import { ZodError } from "zod";
 
 type Pagination = {
@@ -36,33 +36,39 @@ export default {
       });
     }
 
-    if (error instanceof mongoose.Error) {
-      return res.status(500).json({
-        meta: {
-          status: 500,
-          message: error.message,
-        },
-        data: error.name,
+    // Error upload (mis. file > 2 MB) adalah kesalahan klien, bukan error server
+    if (error instanceof multer.MulterError) {
+      return res.status(400).json({
+        meta: { status: 400, message: error.message },
+        data: null,
       });
     }
 
-    if ((error as any)?.code) {
-      const _err = error as any;
-      return res.status(500).json({
-        meta: {
-          status: 500,
-          message: _err?.errorResponse?.err || "server error",
-        },
-        data: _err,
+    // Duplicate key MongoDB (username/email sudah ada) -> 409
+    if ((error as any)?.code === 11000) {
+      return res.status(409).json({
+        meta: { status: 409, message: "Data sudah terdaftar (duplikat)" },
+        data: null,
       });
     }
 
+    // Pesan validasi yang kita tulis sendiri di controller (berupa string) aman ditampilkan
+    if (typeof error === "string") {
+      return res.status(500).json({
+        meta: { status: 500, message },
+        data: error,
+      });
+    }
+
+    // Selain itu = error tak terduga (Mongoose, driver DB, bug kode, dll).
+    // Detail lengkap hanya masuk log server; klien tidak boleh melihat stack/query/struktur DB.
+    console.error(`[${message}]`, error);
+
+    const isProduction = process.env.NODE_ENV === "production";
     res.status(500).json({
-      meta: {
-        status: 500,
-        message,
-      },
-      data: error,
+      meta: { status: 500, message },
+      // Saat development detail tetap ditampilkan untuk memudahkan debug
+      data: isProduction ? null : (error as any)?.message ?? String(error),
     });
   },
   unauthorized(res: Response, message: string = "unauthorized") {

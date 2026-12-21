@@ -64,8 +64,8 @@ export default {
 
       let query: QueryFilter<Event> = {};
 
-      if (status) {
-        query.status = status as string;
+      if (status && typeof status === "string") {
+        query.status = status;
       }
 
       const result = await eventModel

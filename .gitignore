@@ -16,3 +16,6 @@ receipts/
 
 #Claude
 .claude
+# Backup terenkripsi - simpan di Google Drive, bukan di git
+*.enc
+*.tar.gz

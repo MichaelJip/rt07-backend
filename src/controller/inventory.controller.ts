@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { InventoryDTO, InventoryUpdateDTO } from "../utils/zodSchema";
 import response from "../utils/response";
+import { escapeRegex } from "../utils/regex";
 import inventoryModel, { Inventory } from "../models/inventory.model";
 import { QueryFilter } from "mongoose";
 import { IReqUser } from "../utils/interface";
@@ -167,7 +168,7 @@ export default {
       let query: QueryFilter<Inventory> = {};
 
       if (search && typeof search === "string") {
-        query.name = { $regex: search, $options: "i" };
+        query.name = { $regex: escapeRegex(search), $options: "i" };
       }
 
       const skip = (+page - 1) * +limit;

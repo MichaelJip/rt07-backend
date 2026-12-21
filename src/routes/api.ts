@@ -5,6 +5,8 @@ import keuanganController from "../controller/keuangan.controller";
 import settingsController from "../controller/settings.controller";
 import aclMiddleware from "../middleware/acl.middleware";
 import authMiddleware from "../middleware/auth.middleware";
+import optionalAuthMiddleware from "../middleware/optionalAuth.middleware";
+import { loginLimiter } from "../middleware/rateLimit.middleware";
 import mediaMiddleware from "../middleware/media.middleware";
 import { ROLES } from "../utils/constants";
 import inventoryController from "../controller/inventory.controller";
@@ -14,14 +16,16 @@ import danaMasukController from "../controller/danaMasuk.controller";
 const router = express.Router();
 
 //Auth
+// Register = admin membuat akun warga (dipakai dialog "Tambah User" di panel admin).
+// WAJIB login admin: role diambil dari body, jadi tanpa ini siapa pun bisa membuat akun admin.
 router.post(
   "/auth/register",
+  [authMiddleware, aclMiddleware([ROLES.ADMIN])],
   mediaMiddleware.single("image_url"),
   authController.register
 );
-router.post("/auth/login", authController.login);
+router.post("/auth/login", loginLimiter, authController.login);
 router.get("/auth/me", authMiddleware, authController.me);
-router.post("/auth/push-token", authMiddleware, authController.updatePushToken);
 router.patch(
   "/auth/profile",
   authMiddleware,
@@ -29,7 +33,7 @@ router.patch(
   authController.updateProfile
 );
 // Public: returns safe fields only. With ?full=true + auth token (admin/bendahara/etc): returns full data
-router.get("/user", authController.findAll);
+router.get("/user", optionalAuthMiddleware, authController.findAll);
 // User Import/Export
 router.get("/user/template/download", authController.downloadTemplate);
 router.post(
@@ -116,7 +120,6 @@ router.post(
   iuranController.importIuran
 );
 
-
 // Laporan Keuangan (Financial Report) - Public
 router.get("/keuangan/laporan", keuanganController.getLaporanKeuangan);
 
@@ -166,11 +169,11 @@ router.patch(
   mediaMiddleware.single("image_url"),
   inventoryController.update
 );
-router.delete("/inventory/:id", [
-  authMiddleware,
-  aclMiddleware([ROLES.ADMIN, ROLES.BENDAHARA, ROLES.RT]),
-  inventoryController.delete,
-]);
+router.delete(
+  "/inventory/:id",
+  [authMiddleware, aclMiddleware([ROLES.ADMIN, ROLES.BENDAHARA, ROLES.RT])],
+  inventoryController.delete
+);
 
 router.get(
   "/event",

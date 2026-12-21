@@ -21,3 +21,6 @@ export enum USER_STATUS {
   AWAY = "away", // Sedang pergi sementara
   MOVED = "moved", // Pindah - akun dinonaktifkan, iuran tidak dibuat
 }
+
+// Iuran bulanan per warga (Rupiah). Ubah di sini jika nominal berubah.
+export const IURAN_AMOUNT = 50000;

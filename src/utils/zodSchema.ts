@@ -30,10 +30,6 @@ export const UserLoginDTO = z.object({
   password: z.string().min(5, "Please input password"),
 });
 
-export const UpdatePasswordDTO = z.object({
-  password: z.string().min(8, "Password length min 8"),
-});
-
 export const UpdateProfileDTO = z.object({
   username: z.string().min(5, "Name length min 5").optional(),
   address: z.string().optional(),
@@ -58,15 +54,6 @@ export const IuranDTO = z.object({
   submitted_at: z.string().optional().nullable(),
   confirmed_at: z.string().optional().nullable(),
   confirmed_by: z.string().optional().nullable(),
-});
-
-export const IuranSubmitWargaDTO = z.object({
-  period: z.string().min(1, "Period date is required"),
-  amount: z.string().min(1, "Amount is required"),
-});
-
-export const PushTokenDTO = z.object({
-  pushToken: z.string().min(1, "Push token is required"),
 });
 
 export const InventoryDTO = z.object({

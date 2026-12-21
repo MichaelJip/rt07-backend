@@ -1,7 +1,7 @@
 # AGENTS.md — RT Backend
 
 Orientation doc for AI agents working in this repo. For deployment/ops, see
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/MAINTENANCE-GUIDE.md](docs/MAINTENANCE-GUIDE.md).
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/MAINTENANCE-GUIDE.txt](docs/MAINTENANCE-GUIDE.txt).
 Keep this file updated when routes, models, or architecture change.
 
 ## Stack
@@ -26,11 +26,11 @@ Keep this file updated when routes, models, or architecture change.
 | `src/models/` | Mongoose schemas — User, Iuran, Event, Pengeluaran, Inventory, Settings, DanaMasuk |
 | `src/controller/` | Route handlers, one file per resource, `export default { handlerName, ... }` |
 | `src/routes/api.ts` | All route definitions (path, middleware chain, handler) |
-| `src/middleware/` | `auth` (JWT), `acl` (role check), `media` (multer upload), `error` (404/500) |
+| `src/middleware/` | `rateLimit` (login 10 gagal/15 menit, API 300/menit per IP), `auth` (JWT wajib + cek akun aktif di DB), `optionalAuth` (JWT opsional, untuk endpoint publik yang punya mode privileged), `acl` (role check), `media` (multer upload: `single`/`any`), `error` (404/500) |
 | `src/services/notification.service.ts` | Expo push notification sending (`sendToUser`, `sendToUsers`, `sendToRole`) |
 | `src/config/generateIuran.ts` | Cron jobs (monthly iuran generation + jatuh tempo reminders) |
-| `src/utils/` | `constants` (enums), `env`, `database`, `jwt`, `encryption`, `zodSchema` (DTOs), `interface` (IReqUser etc.), `response` (standard API response shape), `excelReportGenerator`/`excelTemplate`/`pdfGenerator`/`slugGenerator` |
-| `src/scripts/` | One-off/migration scripts run via `ts-node` (see `package.json` `migrate:*` scripts), plus `seed.ts` and `clear-uploads.ts` |
+| `src/utils/` | `constants` (enums), `env`, `database`, `jwt`, `encryption`, `zodSchema` (DTOs), `interface` (IReqUser etc.), `response` (standard API response shape), `excelReportGenerator`/`excelTemplate`/`pdfGenerator`/`slugGenerator`, `period` (helper periode `YYYY-MM`), `regex` (escape input search) |
+| `src/scripts/` | `seed.ts` dan `clear-uploads.ts` (script migrasi lama sudah dihapus, ada di git history) |
 
 ## Auth & authorization
 
@@ -119,13 +119,12 @@ Keep this file updated when routes, models, or architecture change.
 
 ## Env vars
 
-`DATABASE_URL`, `SECRET` (JWT signing secret) — see `.env.example` and `src/utils/env.ts`.
+`DATABASE_URL`, `SECRET` (JWT signing secret) — see `.env.example` and `src/utils/env.ts`. Opsional: `PORT` (default 3000), `CORS_ORIGINS` (daftar origin dipisah koma; kosong = semua).
 
 ## Scripts (`package.json`)
 
 - `npm run dev` — nodemon + ts-node
 - `npm run seed` — `src/scripts/seed.ts`
-- `npm run migrate:*` — one-off data migrations (add slugs, link pengeluaran↔event)
 - `npm run clear-uploads` — purge orphaned files in `uploads/`
 - `npm run build` / `npm start` — compile to `dist/` and run compiled output
 
@@ -139,6 +138,18 @@ shapes.
 ## Changelog
 
 Log notable changes here — date, time, and what changed. Newest entry first.
+
+- **Senin, 21 Desember 2026** — Branch `chore/optimize-backend`: optimasi & pembersihan
+  backend. Penjelasan lengkap tiap perubahan ada di
+  [docs/OPTIMASI-2026-12.md](docs/OPTIMASI-2026-12.md). Ringkas: batch query (cron,
+  register, record-payment, create-yearly, import/export), pagination `GET /user` di
+  database, fix sort `createdAt`, `getCurrentBalance` paralel, index baru, response error
+  tidak lagi membocorkan detail internal (`NODE_ENV=production`), `optionalAuth`
+  middleware, guard `isModified` di hook password, **hardening keamanan** (register wajib admin,
+  rate limit login/API, whitelist upload, token dicek ke DB, `CORS_ORIGINS`), hapus
+  `POST /auth/push-token`, nominal iuran jadi konstanta
+  `IURAN_AMOUNT`, fix `importUsers` (membaca file dari disk), hapus dead code/script
+  migrasi/dependency usang, `PORT` dari env.
 
 - **Jumat, 21 Agustus 2026** — `GET /iuran/export` (`iuranController.exportIuran` di
   [iuran.controller.ts](src/controller/iuran.controller.ts)) diubah dari filter

@@ -100,6 +100,8 @@ const iuranSchema = new Schema(
 
 // Index for faster queries (non-unique to allow multiple iuran per period)
 iuranSchema.index({ user: 1, period: 1 });
+// Untuk filter per status/periode (ringkasan status, saldo, export, cron jatuh tempo)
+iuranSchema.index({ status: 1, period: 1 });
 
 const iuranModel = mongoose.model<Iuran>(IURAN_MODEL_NAME, iuranSchema);
 
