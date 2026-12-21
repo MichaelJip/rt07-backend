@@ -28,6 +28,11 @@ async function init() {
       .map((o) => o.trim())
       .filter(Boolean);
     app.use(cors(allowedOrigins.length > 0 ? { origin: allowedOrigins } : undefined));
+    console.log(
+      allowedOrigins.length > 0
+        ? `CORS dibatasi ke: ${allowedOrigins.join(", ")}`
+        : "CORS: semua origin diizinkan (CORS_ORIGINS kosong)"
+    );
     app.use(express.json());
     app.get("/", (req, res) => {
       res.status(200).json({
