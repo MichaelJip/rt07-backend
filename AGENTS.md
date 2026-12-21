@@ -8,7 +8,7 @@ Keep this file updated when routes, models, or architecture change.
 
 - Express.js 5 + TypeScript (commonjs), run via `ts-node`/`nodemon` in dev
 - MongoDB + Mongoose, Zod for validation/DTO inference
-- `node-cron` for scheduled jobs, `expo-server-sdk` for push notifications
+- `node-cron` for scheduled jobs
 - PM2 in production (`ecosystem.config.js`), deployed behind nginx (see deploy docs)
 
 ## Entry point & wiring
@@ -27,8 +27,7 @@ Keep this file updated when routes, models, or architecture change.
 | `src/controller/` | Route handlers, one file per resource, `export default { handlerName, ... }` |
 | `src/routes/api.ts` | All route definitions (path, middleware chain, handler) |
 | `src/middleware/` | `rateLimit` (login 10 gagal/15 menit, API 300/menit per IP), `auth` (JWT wajib + cek akun aktif di DB), `optionalAuth` (JWT opsional, untuk endpoint publik yang punya mode privileged), `acl` (role check), `media` (multer upload: `single`/`any`), `error` (404/500) |
-| `src/services/notification.service.ts` | Expo push notification sending (`sendToUser`, `sendToUsers`, `sendToRole`) |
-| `src/config/generateIuran.ts` | Cron jobs (monthly iuran generation + jatuh tempo reminders) |
+| `src/config/generateIuran.ts` | Cron job (generate iuran bulanan) |
 | `src/utils/` | `constants` (enums), `env`, `database`, `jwt`, `encryption`, `zodSchema` (DTOs), `interface` (IReqUser etc.), `response` (standard API response shape), `excelReportGenerator`/`excelTemplate`/`pdfGenerator`/`slugGenerator`, `period` (helper periode `YYYY-MM`), `regex` (escape input search) |
 | `src/scripts/` | `seed.ts` dan `clear-uploads.ts` (script migrasi lama sudah dihapus, ada di git history) |
 
@@ -80,9 +79,7 @@ Keep this file updated when routes, models, or architecture change.
 
 - **1st of month, 00:01** — creates `regular` iuran for the *current month only* for all
   `active`, non-admin, non-deleted users (skips if already exists, e.g. paid in advance).
-  Sends push notification to all non-admin roles.
-- **10th of month, 00:01** — "jatuh tempo" reminder: pushes a notification per user
-  listing all their unpaid iuran for the current period.
+  (Notifikasi push & reminder jatuh tempo tanggal 10 sudah dihapus — sisa aplikasi Expo lama.)
 - Same monthly-iuran generation pattern (create up to current month only, next month
   handled by cron) also applies to register, Excel import, restore, and reactivation flows
   — keep these consistent if you touch iuran-generation logic.
@@ -97,7 +94,7 @@ Keep this file updated when routes, models, or architecture change.
   future) which overrides `user.createdAt` and backfills iuran from that month through the
   current month.
 - `GET /user` (public) returns only safe fields (`_id, username, address, phone_number,
-  status, role, image_url, unpaidIuranCount`) — no email/expoPushToken. Pass `?full=true`
+  status, role, image_url, unpaidIuranCount`) — no email. Pass `?full=true`
   with an authenticated privileged token to get full records.
 
 ## Notable endpoints (non-exhaustive — see [api.ts](src/routes/api.ts) for the full list)
@@ -139,6 +136,7 @@ shapes.
 
 Log notable changes here — date, time, and what changed. Newest entry first.
 
+- **Senin, 21 Desember 2026 (tambahan)** — Hapus sistem push notification Expo (`notification.service.ts`, cron jatuh tempo tgl 10, push di cron tgl 1, field `expoPushToken`, dependency `expo-server-sdk`) dan endpoint `PATCH /auth/profile` (tidak dipakai FE web). Min username FE disamakan dengan BE (5 karakter).
 - **Senin, 21 Desember 2026** — Branch `chore/optimize-backend`: optimasi & pembersihan
   backend. Penjelasan lengkap tiap perubahan ada di
   [docs/OPTIMASI-2026-12.md](docs/OPTIMASI-2026-12.md). Ringkas: batch query (cron,

@@ -26,12 +26,6 @@ router.post(
 );
 router.post("/auth/login", loginLimiter, authController.login);
 router.get("/auth/me", authMiddleware, authController.me);
-router.patch(
-  "/auth/profile",
-  authMiddleware,
-  mediaMiddleware.single("image_url"),
-  authController.updateProfile
-);
 // Public: returns safe fields only. With ?full=true + auth token (admin/bendahara/etc): returns full data
 router.get("/user", optionalAuthMiddleware, authController.findAll);
 // User Import/Export

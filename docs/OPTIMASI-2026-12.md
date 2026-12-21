@@ -170,8 +170,14 @@ error server tidak lagi menampilkan detail internal.
   diubah karena mengaktifkannya bisa menolak login yang selama ini lolos.
 - Hash password pbkdf2 1000 iterasi dengan salt global — lemah, tapi diputuskan tidak diubah.
 - Folder `receipts/` terus bertambah (PDF struk tidak pernah dihapus).
-- **Sistem push notification (Expo) kini tidak punya penerima**: tanpa endpoint push-token tidak ada
-  user yang punya `expoPushToken`, jadi `notification.service.ts`, notifikasi di cron tgl 1, dan
-  **cron pengingat jatuh tempo tgl 10** tidak berefek apa-apa. Jika memang tidak dipakai, bisa dihapus
-  bersama dependency `expo-server-sdk` dan field `expoPushToken`. Belum dihapus menunggu konfirmasi
-  (cron tgl 10 sepenuhnya hanya mengirim push).
+
+## 9. Tambahan: hapus sisa aplikasi Expo
+
+Dikerjakan setelah konfirmasi (aplikasi mobile lama sudah tidak dipakai):
+
+- Dihapus `src/services/notification.service.ts`, dependency `expo-server-sdk`, field `expoPushToken` di model User.
+- Cron `generateIuran.ts`: bagian kirim push di tgl 1 dihapus (pembuatan iuran tetap jalan), dan **cron pengingat jatuh tempo tgl 10 dihapus seluruhnya** (isinya hanya mengirim push). Efek: tidak ada lagi pengingat otomatis.
+- Dihapus endpoint `PATCH /auth/profile` + `UpdateProfileDTO` (tidak dipakai FE web; admin mengubah user lewat `PATCH /user/:id`).
+- Data lama: field `expoPushToken` yang mungkin masih ada di dokumen MongoDB tidak berbahaya (diabaikan Mongoose). Boleh dibersihkan dengan `db.users.updateMany({}, {$unset:{expoPushToken:""}})`.
+- Username: FE sekarang min 5 karakter (sama dengan BE), supaya error muncul di form, bukan dari server.
+

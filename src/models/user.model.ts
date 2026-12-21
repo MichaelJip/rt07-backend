@@ -55,10 +55,6 @@ const userSchema = new Schema(
     image_url: {
       type: Schema.Types.String,
     },
-    expoPushToken: {
-      type: Schema.Types.String,
-      default: null,
-    },
     status: {
       type: Schema.Types.String,
       enum: [USER_STATUS.ACTIVE, USER_STATUS.INACTIVE, USER_STATUS.AWAY, USER_STATUS.MOVED],

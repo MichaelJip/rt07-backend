@@ -38,13 +38,6 @@ Admin membuat user baru. `multipart/form-data` (file field: `image_url`, optiona
 - Response: profil user saat ini (tanpa password).
 - Auth: wajib (semua role).
 
-### PATCH /auth/profile
-`multipart/form-data` (file field: `image_url`, optional).
-- Body: `username`, `address`, `position`, `phone_number` (semua opsional, phone digit 10-15)
-- File lama otomatis dihapus dari disk jika diganti.
-- Response: user (tanpa password).
-- Auth: wajib.
-
 ### GET /user
 - Query: `limit` (default 10), `page` (default 1), `search` (cocok username/email/address), `status` (`active|inactive|away|moved`), `includeDeleted` (`"true"|"false"`), `full` (`"true"|"false"` — perlu token role privileged: admin/bendahara/sekretaris/rt/rw untuk return semua field)
 - Default (tanpa `full`): hanya `_id, username, address, phone_number, status, role, image_url, unpaidIuranCount, unpaidIuranPeriods`
